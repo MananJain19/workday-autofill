@@ -1,0 +1,11 @@
+# Resumes & personal files
+*.pdf
+*.docx
+data/*local*.js
+data/*backup*.js
+.env
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
