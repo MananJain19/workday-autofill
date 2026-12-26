@@ -1,5 +1,25 @@
+
 (() => {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const sleep = (ms) =>
+    new Promise((resolve) => {
+      const interval = 50;
+      let elapsed = 0;
+
+      const check = () => {
+        if (globalThis.WD_ABORT_RUN || elapsed >= ms) {
+          resolve();
+          return;
+        }
+        elapsed += interval;
+        setTimeout(check, interval);
+      };
+
+      check();
+    });
+
+  function isAborted() {
+    return Boolean(globalThis.WD_ABORT_RUN);
+  }
 
   function normalizeText(str) {
     return String(str || "")
@@ -29,13 +49,13 @@
   }
 
   function highlight(el, color) {
-    if (!el) return;
+    if (!el || isAborted()) return;
     el.style.outline = `2px solid ${color}`;
     el.style.outlineOffset = "1px";
   }
 
   function setReactValue(el, value, { triggerBlur = true, triggerChange = true } = {}) {
-    if (!el || value === undefined || value === null) return false;
+    if (isAborted() || !el || value === undefined || value === null) return false;
     const strVal = String(value);
     const prevVal = el.value;
 
@@ -47,13 +67,9 @@
     const nativeSetter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
     el.focus();
 
-    if (nativeSetter) {
-      nativeSetter.call(el, strVal);
-    } else {
-      el.value = strVal;
-    }
+    if (nativeSetter) nativeSetter.call(el, strVal);
+    else el.value = strVal;
 
-    // Reset React's internal value tracker so controlled inputs always register the update
     const tracker = el._valueTracker;
     if (tracker) {
       tracker.setValue(prevVal === strVal ? `${strVal} ` : prevVal);
@@ -72,16 +88,13 @@
       el.dispatchEvent(new Event("input", { bubbles: true }));
     }
 
-    if (triggerChange) {
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-    }
-    if (triggerBlur) {
-      el.dispatchEvent(new Event("blur", { bubbles: true }));
-    }
+    if (triggerChange) el.dispatchEvent(new Event("change", { bubbles: true }));
+    if (triggerBlur) el.dispatchEvent(new Event("blur", { bubbles: true }));
     return true;
   }
 
   function dispatchKey(el, key, keyCode) {
+    if (isAborted() || !el) return;
     const opts = { key, code: key, keyCode, which: keyCode, bubbles: true, cancelable: true };
     el.dispatchEvent(new KeyboardEvent("keydown", opts));
     el.dispatchEvent(new KeyboardEvent("keypress", opts));
@@ -89,7 +102,7 @@
   }
 
   function realClick(el) {
-    if (!el) return;
+    if (isAborted() || !el) return;
     const rect = el.getBoundingClientRect();
     const coords = {
       bubbles: true,
@@ -107,24 +120,37 @@
 
   function waitForCondition(predicate, timeoutMs = 4000) {
     return new Promise((resolve) => {
-      try {
-        if (predicate()) return resolve(true);
-      } catch (_) {}
+      if (isAborted()) return resolve(false);
 
-      const observer = new MutationObserver(() => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        observer.disconnect();
+        clearTimeout(timeoutId);
+        clearInterval(abortCheckId);
+        resolve(result);
+      };
+
+      const check = () => {
+        if (isAborted()) {
+          finish(false);
+          return;
+        }
         try {
-          if (predicate()) {
-            observer.disconnect();
-            resolve(true);
-          }
+          if (predicate()) finish(true);
         } catch (_) {}
-      });
+      };
+
+      const observer = new MutationObserver(check);
       observer.observe(document.body, { childList: true, subtree: true, attributes: true });
 
-      setTimeout(() => {
-        observer.disconnect();
-        resolve(false);
-      }, timeoutMs);
+      const timeoutId = setTimeout(() => finish(false), timeoutMs);
+      const abortCheckId = setInterval(() => {
+        if (isAborted()) finish(false);
+      }, 50);
+
+      check();
     });
   }
 
@@ -224,6 +250,7 @@
   }
 
   function fillField({ automationIds = [], labelRegex = null, value, root = document }) {
+    if (isAborted()) return { status: "aborted" };
     if (value === undefined || value === null || value === "") return { status: "skipped" };
     let el = findInputByAutomationIds(automationIds, root);
     if (!el && labelRegex) el = findInputByLabel(labelRegex, root);
@@ -243,6 +270,7 @@
   }
 
   async function selectRadioOption({ automationIds = [], labelRegex = null, targetText = "No", root = document }) {
+    if (isAborted()) return { status: "aborted" };
     let group = null;
 
     for (const id of automationIds) {
@@ -285,9 +313,7 @@
 
     if (!group) {
       const dropBtn = findDropdownButton({ automationIds, labelRegex, root });
-      if (dropBtn) {
-        return await selectDropdownOption(dropBtn, [targetText]);
-      }
+      if (dropBtn) return await selectDropdownOption(dropBtn, [targetText]);
       return { status: "not_found" };
     }
 
@@ -311,13 +337,16 @@
           radio.scrollIntoView({ block: "center", behavior: "instant" });
           realClick(labelEl || radio);
           await sleep(120);
+          if (isAborted()) return { status: "aborted" };
           if (!radio.checked) {
             (labelEl || radio).click();
             await sleep(100);
+            if (isAborted()) return { status: "aborted" };
           }
           if (!radio.checked) {
             radio.click();
             await sleep(100);
+            if (isAborted()) return { status: "aborted" };
           }
         }
         highlight(group, "#22c55e");
@@ -409,7 +438,7 @@
     );
   }
 
-  function findBestOption(options, candidates) {
+  function findBestOption(options, candidates, { strictMatch = false } = {}) {
     const normalizedOpts = options.map((el) => {
       const raw = getOptionText(el);
       return { el, raw, norm: normalizeText(raw), stem: stemText(raw) };
@@ -419,6 +448,14 @@
       const normCand = normalizeText(cand);
       const stemCand = stemText(cand);
       if (!normCand) continue;
+
+      if (strictMatch) {
+        const exactHit = normalizedOpts.find(
+          (o) => o.norm === normCand || o.stem === stemCand
+        );
+        if (exactHit) return exactHit;
+        continue;
+      }
 
       let hit = normalizedOpts.find((o) => o.norm === normCand);
       if (hit) return hit;
@@ -477,6 +514,7 @@
   }
 
   async function selectDropdownOption(buttonEl, candidates, { scaleTarget = null } = {}) {
+    if (isAborted()) return { status: "aborted" };
     if (!buttonEl || (!candidates?.length && !scaleTarget)) return { status: "skipped" };
 
     const currentNorm = normalizeText(buttonEl.textContent);
@@ -493,6 +531,7 @@
     realClick(buttonEl);
 
     const opened = await waitForCondition(() => getVisiblePopupOptions().length > 0, 2200);
+    if (isAborted()) return { status: "aborted" };
     if (!opened) {
       dispatchKey(buttonEl, "Escape", 27);
       highlight(buttonEl, "#f59e0b");
@@ -500,16 +539,16 @@
     }
 
     await sleep(120);
+    if (isAborted()) return { status: "aborted" };
     const options = getVisiblePopupOptions();
     let hit = candidates?.length ? findBestOption(options, candidates) : null;
-    if (!hit && scaleTarget) {
-      hit = pickByScale(options, scaleTarget);
-    }
+    if (!hit && scaleTarget) hit = pickByScale(options, scaleTarget);
 
     if (hit) {
       hit.el.scrollIntoView({ block: "nearest", behavior: "instant" });
       realClick(hit.el);
       await sleep(200);
+      if (isAborted()) return { status: "aborted" };
       highlight(buttonEl, "#22c55e");
       return { status: "filled", matched: hit.raw };
     }
@@ -534,25 +573,32 @@
     );
   }
 
+  // Workday selected chip detection
   function getSelectedChips(container) {
     if (!container) return [];
-    const nodes = container.querySelectorAll(
-      '[data-automation-id^="selectedItem"]:not([data-automation-id="selectedItemList"]), ' +
-        '[data-automation-id="selectedItemList"] > li, ' +
-        '[data-automation-id="DELETE_charm"], ' +
-        '[data-automation-id="promptSelection"], ' +
-        'button[aria-label^="Remove "]'
-    );
-    const unique = new Set();
-    for (const el of nodes) {
-      const chip =
-        el.closest(
-          '[data-automation-id^="selectedItem"]:not([data-automation-id="selectedItemList"]), [data-automation-id="selectedItemList"] > li'
-        ) || el;
-      const rect = chip.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) unique.add(chip);
-    }
-    return [...unique];
+
+    return [
+      ...container.querySelectorAll('[data-automation-id="selectedItem"]')
+    ].filter((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    });
+  }
+
+  // Read actual selected values from Workday chips
+  function getSelectedChipTexts(container) {
+    return getSelectedChips(container)
+      .map((el) => {
+        const option = el.querySelector('[data-automation-id="promptOption"]');
+
+        return (
+          option?.getAttribute("data-automation-label") ||
+          option?.textContent ||
+          el.getAttribute("aria-label") ||
+          ""
+        ).trim();
+      })
+      .filter(Boolean);
   }
 
   function isOptionSelected(optionEl) {
@@ -574,9 +620,7 @@
       inputEl.closest(
         '[data-automation-id="multiselectInputContainer"], [data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]'
       )
-    ) {
-      return true;
-    }
+    ) return true;
     const fieldRoot = getFieldRoot(inputEl);
     return Boolean(fieldRoot?.querySelector('[data-automation-id="promptIcon"]'));
   }
@@ -603,19 +647,25 @@
     await sleep(100);
   }
 
-  // Handles Workday async searchable prompts (How Did You Hear, School, Field of Study, Skills)
   async function fillSearchablePrompt(
     inputEl,
     candidates,
     {
       allowPlainFallback = true,
       multiSelect = false,
-      cascadeCategories = []
+      cascadeCategories = [],
+      strictMatch = false
     } = {}
   ) {
     if (!inputEl || !candidates?.length) return { status: "skipped" };
+    if (isAborted()) return { status: "aborted" };
 
     if (!isSearchablePrompt(inputEl) && allowPlainFallback) {
+      if (strictMatch) {
+        highlight(inputEl, "#f59e0b");
+        return { status: "not_searchable" };
+      }
+
       setReactValue(inputEl, candidates[0], { triggerBlur: true, triggerChange: true });
       highlight(inputEl, "#22c55e");
       return { status: "filled_plain", matched: candidates[0] };
@@ -625,53 +675,141 @@
     const highlightBox =
       inputEl.closest('[data-automation-id="multiselectInputContainer"]') || fieldRoot || inputEl;
 
-    if (!multiSelect && getSelectedChips(fieldRoot).length > 0) {
-      highlight(highlightBox, "#22c55e");
-      return { status: "already_filled" };
+    // Do not assume that any existing chip is the correct selection.
+    if (!multiSelect) {
+      const existingTexts = getSelectedChipTexts(fieldRoot).map(normalizeText);
+
+      const alreadySelected = existingTexts.some((selectedText) =>
+        candidates.some((candidate) => {
+          const target = normalizeText(candidate);
+
+          return strictMatch
+            ? selectedText === target || stemText(selectedText) === stemText(target)
+            : selectedText === target ||
+                selectedText.includes(target) ||
+                target.includes(selectedText);
+        })
+      );
+
+      if (alreadySelected) {
+        highlight(highlightBox, "#22c55e");
+        return { status: "already_filled" };
+      }
     }
 
     await dismissPopupCleanly(fieldRoot, inputEl);
+    if (isAborted()) return { status: "aborted" };
     inputEl.scrollIntoView({ block: "center", behavior: "instant" });
 
-    const beforeChips = getSelectedChips(fieldRoot).length;
+    // Snapshot existing selected values before starting the search.
+    const beforeSelectedTexts = getSelectedChipTexts(fieldRoot)
+      .map(normalizeText);
+
+    const beforeSelectedSet = new Set(beforeSelectedTexts);
+
+    // Confirm that the searched option has actually appeared as a selected chip.
+    const isMatchingSelectedValue = (matchedText) => {
+      const targetNorm = normalizeText(matchedText);
+      if (!targetNorm) return false;
+
+      const currentTexts = getSelectedChipTexts(fieldRoot)
+        .map(normalizeText);
+
+      return currentTexts.some((text) => {
+        if (!text || beforeSelectedSet.has(text)) return false;
+
+        if (strictMatch) {
+          return text === targetNorm || stemText(text) === stemText(targetNorm);
+        }
+
+        return (
+          text === targetNorm ||
+          text.includes(targetNorm) ||
+          targetNorm.includes(text)
+        );
+      });
+    };
 
     const didLockIn = (optionEl, matchedText) => {
-      if (getSelectedChips(fieldRoot).length > beforeChips) return true;
+      // Actual selected chip is the strongest confirmation.
+      if (isMatchingSelectedValue(matchedText)) return true;
+
+      // In strict mode, a chip-count increase alone is not enough.
+      const currentTexts = getSelectedChipTexts(fieldRoot)
+        .map(normalizeText);
+
+      if (!strictMatch && currentTexts.length > beforeSelectedTexts.length) {
+        return true;
+      }
+
+      // Check Workday's selected state.
       if (isOptionSelected(optionEl)) return true;
-      if (!multiSelect && getVisiblePopupOptions().length === 0 && matchedText) {
+
+      // Single-select prompts can close without creating a chip.
+      if (!multiSelect && getVisiblePopupOptions().length === 0) {
         const rootText = normalizeText(fieldRoot?.textContent || "");
         const targetNorm = normalizeText(matchedText);
-        if (targetNorm && rootText.includes(targetNorm)) return true;
+
+        if (targetNorm && rootText.includes(targetNorm)) {
+          return true;
+        }
       }
+
       return false;
     };
 
     const clickLeafAndConfirm = async (optionEl, matchedText) => {
-      if (isOptionSelected(optionEl)) return true;
-      optionEl.scrollIntoView({ block: "nearest", behavior: "instant" });
+      if (isAborted()) return false;
+
+      // If the matching value is already selected, stop immediately.
+      if (isMatchingSelectedValue(matchedText)) return true;
+
+      optionEl.scrollIntoView({
+        block: "nearest",
+        behavior: "instant"
+      });
 
       const checkboxPanel = optionEl.querySelector(
         '[data-automation-id="checkboxPanel"], [data-automation-id="radioBtn"]'
       );
-      const promptOpt = optionEl.querySelector('[data-automation-id="promptOption"]');
-      const checkboxInput = optionEl.querySelector('input[type="checkbox"], input[type="radio"]');
 
-      const targets = [checkboxPanel, promptOpt, optionEl, checkboxInput].filter(
-        (el, idx, arr) => el && arr.indexOf(el) === idx
+      const promptOpt = optionEl.querySelector(
+        '[data-automation-id="promptOption"]'
       );
 
+      const checkboxInput = optionEl.querySelector(
+        'input[type="checkbox"], input[type="radio"]'
+      );
+
+      const targets = [
+        checkboxPanel,
+        promptOpt,
+        optionEl,
+        checkboxInput
+      ].filter((el, idx, arr) => el && arr.indexOf(el) === idx);
+
       for (const target of targets) {
+        if (isAborted()) return false;
         if (!document.body.contains(target)) break;
+
         realClick(target);
-        const locked = await waitForCondition(() => didLockIn(optionEl, matchedText), 750);
+
+        const locked = await waitForCondition(
+          () => didLockIn(optionEl, matchedText),
+          1200
+        );
+
+        if (isAborted()) return false;
         if (locked) return true;
       }
 
       console.log("[WD Prompt Click Failed]", {
         matchedText,
-        chipsNow: getSelectedChips(fieldRoot).length,
+        selectedChips: getSelectedChips(fieldRoot).length,
+        selectedTexts: getSelectedChipTexts(fieldRoot),
         optionHTML: optionEl.outerHTML?.slice(0, 220)
       });
+
       return false;
     };
 
@@ -679,26 +817,26 @@
     const primaryCandidates = candidates.filter((c) => !isOtherTerm(c));
     const otherCandidates = candidates.filter((c) => isOtherTerm(c));
 
-    // ---- PASS 1: Click input to arm prompt, search directly in strict priority order ----
     const searchList = cascadeCategories.length > 0 ? primaryCandidates : candidates;
 
     for (const cand of searchList) {
+      if (isAborted()) return { status: "aborted" };
       if (!cand) continue;
 
-      // Click input to open/arm Workday's prompt controller
       realClick(inputEl);
       await sleep(220);
+      if (isAborted()) return { status: "aborted" };
 
       const activeInput = getActiveSearchInput(inputEl);
       const prevSig = getVisiblePopupOptions().slice(0, 6).map(getOptionText).join("|");
 
       setReactValue(activeInput, cand, { triggerBlur: false, triggerChange: false });
       await sleep(260);
+      if (isAborted()) return { status: "aborted" };
 
       activeInput.focus();
       dispatchKey(activeInput, "Enter", 13);
 
-      // Wait for spinner to finish AND either a matching option or updated list
       await sleep(300);
       await waitForCondition(() => {
         const spinner = document.querySelector('[data-automation-id="loadingSpinner"]');
@@ -708,31 +846,73 @@
 
         const opts = getVisiblePopupOptions();
         if (opts.length === 0) return false;
-        if (findBestOption(opts, [cand])) return true;
+        if (findBestOption(opts, [cand], { strictMatch })) return true;
 
         const nowSig = opts.slice(0, 6).map(getOptionText).join("|");
         return prevSig ? nowSig !== prevSig : true;
       }, 2800);
 
+      if (isAborted()) return { status: "aborted" };
+
       await sleep(180);
+      if (isAborted()) return { status: "aborted" };
+
+      // FIX: Check whether Enter already selected the searched value.
+      // If it did, stop immediately instead of searching the next candidate.
+      if (isMatchingSelectedValue(cand)) {
+        console.log("[WD Prompt Selection Confirmed After Enter]", {
+          searched: cand,
+          selectedTexts: getSelectedChipTexts(fieldRoot)
+        });
+
+        await dismissPopupCleanly(fieldRoot, activeInput);
+        if (isAborted()) return { status: "aborted" };
+
+        if (multiSelect && activeInput.value) {
+          setReactValue(activeInput, "", {
+            triggerBlur: false,
+            triggerChange: false
+          });
+        }
+
+        highlight(highlightBox, "#22c55e");
+        return { status: "filled_prompt", matched: cand };
+      }
+
       const options = getVisiblePopupOptions();
       const leafOptions = options.filter((o) => !isFolderOption(o));
-      const hit = findBestOption(leafOptions.length ? leafOptions : options, [cand]);
+      const hit = findBestOption(
+        leafOptions.length ? leafOptions : options,
+        [cand],
+        { strictMatch }
+      );
 
       console.log("[WD Prompt Pass1]", {
         cand,
         optionCount: options.length,
         matched: hit?.raw || null,
-        isFolder: hit ? isFolderOption(hit.el) : false
+        isFolder: hit ? isFolderOption(hit.el) : false,
+        strictMatch
       });
 
       if (hit && !isFolderOption(hit.el)) {
         const locked = await clickLeafAndConfirm(hit.el, hit.raw);
+
         if (locked) {
+          console.log("[WD Prompt Selection Confirmed]", {
+            searched: cand,
+            selected: hit.raw,
+            selectedTexts: getSelectedChipTexts(fieldRoot)
+          });
+
+          if (isAborted()) return { status: "aborted" };
           await dismissPopupCleanly(fieldRoot, activeInput);
+          if (isAborted()) return { status: "aborted" };
+
           if (multiSelect && activeInput.value) {
             setReactValue(activeInput, "", { triggerBlur: false, triggerChange: false });
           }
+
           highlight(highlightBox, "#22c55e");
           return { status: "filled_prompt", matched: hit.raw };
         }
@@ -743,16 +923,25 @@
       await sleep(150);
     }
 
-    // ---- PASS 2 (Flat prompt fallback): Open via promptIcon & match already-loaded list ----
     if (cascadeCategories.length === 0) {
       const iconBtn = fieldRoot?.querySelector('[data-automation-id="promptIcon"]') || inputEl;
       realClick(iconBtn);
+
       const opened = await waitForCondition(() => getVisiblePopupOptions().length > 0, 2200);
+      if (isAborted()) return { status: "aborted" };
+
       if (opened) {
         await sleep(220);
+        if (isAborted()) return { status: "aborted" };
+
         const options = getVisiblePopupOptions();
-        const hit = findBestOption(options, candidates);
-        console.log("[WD Prompt Pass2 Flat]", { optionCount: options.length, matched: hit?.raw || null });
+        const hit = findBestOption(options, candidates, { strictMatch });
+
+        console.log("[WD Prompt Pass2 Flat]", {
+          optionCount: options.length,
+          matched: hit?.raw || null
+        });
+
         if (hit) {
           const locked = await clickLeafAndConfirm(hit.el, hit.raw);
           if (locked) {
@@ -762,48 +951,52 @@
           }
         }
       }
+
       await dismissPopupCleanly(fieldRoot, inputEl);
     }
 
-    // ---- PASS 2 (Hierarchical folder browser, e.g. How Did You Hear: Job Board/Website -> LinkedIn) ----
     if (cascadeCategories.length > 0) {
       const iconBtn = fieldRoot?.querySelector('[data-automation-id="promptIcon"]') || inputEl;
       realClick(iconBtn);
 
       const opened = await waitForCondition(() => getVisiblePopupOptions().length > 0, 2200);
+      if (isAborted()) return { status: "aborted" };
+
       if (opened) {
         await sleep(220);
+        if (isAborted()) return { status: "aborted" };
 
         const browseFolders = async (targetTerms, folderOrder) => {
           const visited = new Set();
 
           for (const cat of folderOrder) {
+            if (isAborted()) return null;
+
             const rootOpts = getVisiblePopupOptions();
-            // First check if a direct leaf at root matches our targetTerms
             const rootLeaves = rootOpts.filter((o) => !isFolderOption(o));
-            const directLeaf = findBestOption(rootLeaves, targetTerms);
+            const directLeaf = findBestOption(rootLeaves, targetTerms, { strictMatch });
+
             if (directLeaf) {
               const locked = await clickLeafAndConfirm(directLeaf.el, directLeaf.raw);
               if (locked) return directLeaf.raw;
             }
 
-            // Otherwise find the next matching folder in priority order
-            const unvisited = rootOpts.filter((o) => !visited.has(normalizeText(getOptionText(o))));
+            const unvisited = rootOpts.filter(
+              (o) => !visited.has(normalizeText(getOptionText(o)))
+            );
             const folderHit = findBestOption(unvisited, [cat]);
             if (!folderHit) continue;
 
             visited.add(normalizeText(folderHit.raw));
 
-            // If this option is actually a leaf matching our targets, select it directly
             if (!isFolderOption(folderHit.el)) {
-              if (findBestOption([folderHit.el], targetTerms)) {
+              if (findBestOption([folderHit.el], targetTerms, { strictMatch })) {
                 const locked = await clickLeafAndConfirm(folderHit.el, folderHit.raw);
                 if (locked) return folderHit.raw;
               }
               continue;
             }
 
-            // Drill into the folder
             const rootSig = rootOpts.slice(0, 5).map(getOptionText).join("|");
             folderHit.el.scrollIntoView({ block: "nearest", behavior: "instant" });
             realClick(folderHit.el);
@@ -818,7 +1011,8 @@
             await sleep(220);
 
             const childOpts = getVisiblePopupOptions();
-            const childHit = findBestOption(childOpts, targetTerms);
+            const childHit = findBestOption(childOpts, targetTerms, { strictMatch });
+
             console.log("[WD Prompt Folder]", {
               folder: folderHit.raw,
               childCount: childOpts.length,
@@ -830,32 +1024,37 @@
               if (locked) return childHit.raw;
             }
 
-            // Not found in this folder -> click Back (←) to return to root folders
             const backBtn = findPromptBackButton();
+
             if (backBtn) {
               realClick(backBtn);
               await waitForCondition(() => {
                 const nowOpts = getVisiblePopupOptions();
                 return nowOpts.slice(0, 5).map(getOptionText).join("|") === rootSig;
               }, 1800);
+
+              if (isAborted()) return null;
               await sleep(180);
+              if (isAborted()) return null;
             } else {
-              // Fallback if Back button not found: close & reopen root menu
               await dismissPopupCleanly(fieldRoot, inputEl);
               realClick(iconBtn);
               await waitForCondition(() => getVisiblePopupOptions().length > 0, 2000);
+              if (isAborted()) return null;
               await sleep(180);
+              if (isAborted()) return null;
             }
           }
+
           return null;
         };
 
-        // First search all priority folders for LinkedIn / Indeed / Job Fest / Job Fair
         let matched = await browseFolders(primaryCandidates, cascadeCategories);
+        if (isAborted()) return { status: "aborted" };
 
-        // Only if none of those exist anywhere, fall back to "Other"
         if (!matched && otherCandidates.length > 0) {
           matched = await browseFolders(otherCandidates, ["Other", "Others", ...cascadeCategories]);
+          if (isAborted()) return { status: "aborted" };
         }
 
         if (matched) {
@@ -864,15 +1063,18 @@
           return { status: "filled_prompt", matched };
         }
       }
+
       await dismissPopupCleanly(fieldRoot, inputEl);
     }
 
+    if (isAborted()) return { status: "aborted" };
     setReactValue(inputEl, "", { triggerBlur: false, triggerChange: false });
     highlight(highlightBox, "#f59e0b");
     return { status: "no_match" };
   }
 
   async function fillSegmentedDate(container, { month, day, year }) {
+    if (isAborted()) return { status: "aborted" };
     if (!container) return { status: "not_found" };
     let filledAny = false;
 
@@ -910,6 +1112,7 @@
   }
 
   function attachResumeFile(file) {
+    if (isAborted()) return false;
     const fileInput = document.querySelector(
       'input[data-automation-id="file-upload-input-ref"], input[type="file"]'
     );

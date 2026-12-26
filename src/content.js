@@ -1,3 +1,4 @@
+
 (() => {
   if (document.getElementById("wd-autofill-host")) return;
 
@@ -21,6 +22,7 @@
   } = globalThis.WDUtils;
 
   let abortRun = false;
+  globalThis.WD_ABORT_RUN = false;
 
   async function safeSendMessage(payload) {
     if (!chrome.runtime?.id) {
@@ -170,6 +172,7 @@
 
     let filled = 0;
     for (let i = 0; i < visibleBoxes.length; i++) {
+      if (abortRun) break;
       const val = mapped[i];
       if (!val) continue;
       setReactValue(visibleBoxes[i], val, { triggerBlur: true });
@@ -192,7 +195,7 @@
       automationIds: ["countryDropdown"],
       labelRegex: /^country$/i
     });
-    if (countryBtn && p.country) {
+    if (countryBtn && p.country && !abortRun) {
       const r = await selectDropdownOption(countryBtn, [p.country]);
       if (r.status === "filled") {
         filled++;
@@ -212,59 +215,22 @@
       if (prevWorkerRes.status === "filled") filled++;
     }
 
-    // 2b. Legal Name Prefix ("Mr." / "Mr") if present on this tenant
+    // 2b. Legal Name Prefix
     if (!abortRun) {
       const prefixBtn = findDropdownButton({
         automationIds: ["legalNameSection_prefix", "formField-legalName--prefix", "namePrefix"],
         labelRegex: /^(prefix|title|salutation)$/i
       });
-      if (prefixBtn) {
+      if (prefixBtn && p.prefix) {
         const prefixChain = [p.prefix, "Mr.", "Mr", "Mister"].filter(Boolean);
         const r = await selectDropdownOption(prefixBtn, prefixChain);
         if (r.status === "filled" || r.status === "already_filled") filled++;
       }
     }
 
-    // 3. How Did You Hear About Us? (strict priority: LinkedIn -> Indeed -> Job Fest -> Other)
-    if (!abortRun) {
-      const hearChain = profile.howDidYouHearChain?.length
-        ? profile.howDidYouHearChain
-        : ["LinkedIn", "Indeed", "Job Fest", "Job Fair", "Other", "Others"];
+    // How Did You Hear About Us? is intentionally left for manual selection.
 
-      setStatus("Selecting How Did You Hear About Us...");
-      const sourceInput =
-        findInputByAutomationIds(["sourcePrompt", "sourceDropdown"]) ||
-        findInputByLabel(/how did you hear about us/i);
-
-      if (sourceInput) {
-        const r = await fillSearchablePrompt(sourceInput, hearChain, {
-          allowPlainFallback: false,
-          multiSelect: false,
-          cascadeCategories: [
-            "Job Board/Website",
-            "Job Board",
-            "Job Website",
-            "Job Site",
-            "Social Media",
-            "Online",
-            "External",
-            "Other"
-          ]
-        });
-        if (r.status.startsWith("filled") || r.status === "already_filled") filled++;
-      } else {
-        const sourceBtn = findDropdownButton({
-          automationIds: ["sourceDropdown"],
-          labelRegex: /how did you hear about us/i
-        });
-        if (sourceBtn) {
-          const r = await selectDropdownOption(sourceBtn, hearChain);
-          if (r.status === "filled" || r.status === "already_filled") filled++;
-        }
-      }
-    }
-
-    // 4. Name, City, Postal Code, Phone
+    // 3. Name, City, Postal Code, Phone
     setStatus("Filling personal & address fields...");
     const textTasks = [
       {
@@ -305,32 +271,36 @@
       await sleep(70);
     }
 
-    // 5. Adaptive Address (splits on commas into 1, 2, or 3 boxes)
+    // 4. Adaptive Address
     if (!abortRun) {
       filled += await fillAdaptiveAddress(p);
     }
 
-    // 6. State (handles diacritics like Mahārāshtra) & Phone Device Type
-    setStatus("Selecting State & Phone Type...");
-    const stateBtn = findDropdownButton({
-      automationIds: ["addressSection_countryRegion", "addressSection_region"],
-      labelRegex: /^(state|province|territory|region)$/i
-    });
-    if (stateBtn && p.state && !abortRun) {
-      const r = await selectDropdownOption(stateBtn, [p.state]);
-      if (r.status === "filled" || r.status === "already_filled") filled++;
+    // 5. State & Phone Device Type
+    if (!abortRun) {
+      setStatus("Selecting State & Phone Type...");
+      const stateBtn = findDropdownButton({
+        automationIds: ["addressSection_countryRegion", "addressSection_region"],
+        labelRegex: /^(state|province|territory|region)$/i
+      });
+      if (stateBtn && p.state && !abortRun) {
+        const r = await selectDropdownOption(stateBtn, [p.state]);
+        if (r.status === "filled" || r.status === "already_filled") filled++;
+      }
+
+      const phoneTypeBtn = findDropdownButton({
+        automationIds: ["phone-device-type"],
+        labelRegex: /^phone device type/i
+      });
+      if (phoneTypeBtn && p.phoneDeviceType && !abortRun) {
+        const r = await selectDropdownOption(phoneTypeBtn, [p.phoneDeviceType, "Mobile", "Cell"]);
+        if (r.status === "filled" || r.status === "already_filled") filled++;
+      }
     }
 
-    const phoneTypeBtn = findDropdownButton({
-      automationIds: ["phone-device-type"],
-      labelRegex: /^phone device type/i
-    });
-    if (phoneTypeBtn && p.phoneDeviceType && !abortRun) {
-      const r = await selectDropdownOption(phoneTypeBtn, [p.phoneDeviceType, "Mobile", "Cell"]);
-      if (r.status === "filled" || r.status === "already_filled") filled++;
-    }
-
-    return `My Information: filled ${filled} fields (orange = needs manual pick).`;
+    return abortRun
+      ? "Stopped by user."
+      : `My Information: filled ${filled} fields (orange = needs manual pick).`;
   }
 
   // ---------------------- MY EXPERIENCE ----------------------
@@ -386,6 +356,8 @@
         root
       });
 
+      if (abortRun) break;
+
       const currentCb = root.querySelector(
         'input[type="checkbox"][data-automation-id*="currentlyWorkHere"], input[type="checkbox"]'
       );
@@ -394,14 +366,16 @@
         await sleep(150);
       }
 
+      if (abortRun) break;
+
       const startDateWrap =
         root.querySelector('[data-automation-id="formField-startDate"]') ||
         root.querySelectorAll('[data-automation-id*="date"]')[0];
-      if (startDateWrap && exp.fromMonth && exp.fromYear) {
+      if (startDateWrap && exp.fromMonth && exp.fromYear && !abortRun) {
         await fillSegmentedDate(startDateWrap, { month: exp.fromMonth, year: exp.fromYear });
       }
 
-      if (!exp.currentlyWorkHere && exp.toMonth && exp.toYear) {
+      if (!exp.currentlyWorkHere && exp.toMonth && exp.toYear && !abortRun) {
         const endDateWrap =
           root.querySelector('[data-automation-id="formField-endDate"]') ||
           root.querySelectorAll('[data-automation-id*="date"]')[1];
@@ -459,40 +433,63 @@
       const edu = entries[i];
       const root = blocks[i];
 
-      // 1. School or University — locks in immediately on first valid match
+      // SCHOOL / UNIVERSITY
       const schoolInput =
-        findInputByAutomationIds(["school", "formField-schoolItem"], root) ||
+        findInputByAutomationIds(
+          ["school", "formField-schoolItem"],
+          root
+        ) ||
         findInputByLabel(/^school or university/i, root);
+
       if (schoolInput && edu.schoolFallbacks?.length) {
         await fillSearchablePrompt(schoolInput, edu.schoolFallbacks, {
+          // Keep the typed college name if Workday has no matching dropdown option.
           allowPlainFallback: true,
-          multiSelect: false
+          multiSelect: false,
+          strictMatch: true
         });
+
+        if (!abortRun) {
+          highlight(schoolInput, "#f59e0b");
+        }
       }
 
-      // 2. Degree dropdown
+      if (abortRun) break;
+
+      // DEGREE
       const degreeBtn = findDropdownButton({
         automationIds: ["degree", "formField-degree"],
         labelRegex: /^degree$/i,
         root
       });
+
       if (degreeBtn && edu.degreeFallbacks?.length) {
         const degreeChain = [...edu.degreeFallbacks, "Bachelors", "Bachelor", "Undergraduate"];
         await selectDropdownOption(degreeBtn, degreeChain);
       }
 
-      // 3. Field of Study — locks in immediately on first valid match
+      if (abortRun) break;
+
+      // FIELD OF STUDY
+      // Workday's actual automation ID uses camelCase: formField-fieldOfStudy.
       const fosInput =
-        findInputByAutomationIds(["fieldOfStudy", "formField-field-of-study"], root) ||
+        findInputByAutomationIds(
+          ["formField-fieldOfStudy", "fieldOfStudy", "formField-field-of-study"],
+          root
+        ) ||
         findInputByLabel(/^field of study/i, root);
+
       if (fosInput && edu.fieldOfStudyFallbacks?.length) {
         await fillSearchablePrompt(fosInput, edu.fieldOfStudyFallbacks, {
-          allowPlainFallback: true,
-          multiSelect: false
+          allowPlainFallback: false,
+          multiSelect: false,
+          strictMatch: true
         });
       }
 
-      // 4. Overall Result (GPA)
+      if (abortRun) break;
+
+      // GPA
       if (edu.gpa) {
         fillField({
           automationIds: ["gpa", "formField-gradeAverage"],
@@ -502,13 +499,15 @@
         });
       }
 
-      // 5. From / To Years
+      // FIRST YEAR ATTENDED
       const fromWrap = root.querySelector('[data-automation-id="formField-firstYearAttended"]');
-      if (fromWrap && edu.fromYear) {
+      if (fromWrap && edu.fromYear && !abortRun) {
         await fillSegmentedDate(fromWrap, { year: edu.fromYear });
       }
+
+      // LAST YEAR ATTENDED
       const toWrap = root.querySelector('[data-automation-id="formField-lastYearAttended"]');
-      if (toWrap && edu.toYear) {
+      if (toWrap && edu.toYear && !abortRun) {
         await fillSegmentedDate(toWrap, { year: edu.toYear });
       }
 
@@ -573,6 +572,8 @@
         await selectDropdownOption(langBtn, [lang.language]);
         await sleep(150);
       }
+
+      if (abortRun) break;
 
       const fluentCb = root.querySelector('input[type="checkbox"]');
       if (fluentCb) {
@@ -664,7 +665,7 @@
     if (abortRun) return "Stopped by user.";
 
     const linkedin = profile.personal?.linkedinUrl;
-    if (linkedin && !linkedin.includes("YOUR-HANDLE")) {
+    if (linkedin && !linkedin.includes("YOUR-HANDLE") && !abortRun) {
       fillField({
         automationIds: ["linkedinQuestion"],
         labelRegex: /linkedin/i,
@@ -672,7 +673,9 @@
       });
     }
 
-    return `Done — Work: ${workCount}, Edu: ${eduCount}, Lang: ${langCount}, Skills: +${skillCount}. Orange = review manually.`;
+    return abortRun
+      ? "Stopped by user."
+      : `Done — Work: ${workCount}, Edu: ${eduCount}, Lang: ${langCount}, Skills: +${skillCount}. Orange = review manually.`;
   }
 
   function dumpAutomationIdsToConsole() {
@@ -801,10 +804,15 @@
 
     stopBtn.addEventListener("click", () => {
       abortRun = true;
+      globalThis.WD_ABORT_RUN = true;
       setStatus("Stopping...");
     });
 
     fillBtn.addEventListener("click", async () => {
+      // Reset cancellation state at the beginning of every new run.
+      abortRun = false;
+      globalThis.WD_ABORT_RUN = false;
+
       const step = detectWorkdayStep();
       stepBadge.textContent = step;
 
@@ -817,12 +825,18 @@
         type: "GET_PROFILE",
         profileId: selectEl.value
       });
+
+      // Do not start filling if this run was cancelled.
+      if (abortRun || globalThis.WD_ABORT_RUN) {
+        setStatus("Stopped by user.");
+        return;
+      }
+
       if (!profRes?.ok) {
         setStatus(`Error: ${profRes?.error}`);
         return;
       }
 
-      abortRun = false;
       fillBtn.disabled = true;
       stopBtn.style.display = "block";
 

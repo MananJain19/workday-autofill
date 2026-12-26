@@ -1,3 +1,4 @@
+
 export const DEFAULT_DATA = {
   activeProfileId: "software_engineer",
 
@@ -11,7 +12,7 @@ export const DEFAULT_DATA = {
       email: "you@example.com",
       phoneDeviceType: "Mobile",
       phoneCountryCode: "+91",
-      phoneNumber: "9876543210",
+      phoneNumber: "9870000010",
       addressLine1: "Flat 101",
       addressLine2: "Sample Society",
       addressLine3: "Sample Locality",
@@ -19,45 +20,47 @@ export const DEFAULT_DATA = {
       state: "Maharashtra",
       postalCode: "411001",
       country: "India",
-      linkedinUrl: "https://www.linkedin.com/in/your-handle",
-      githubUrl: "https://github.com/your-username",
+
+      linkedinUrl: "https://www.linkedin.com/in/abcd",
+      githubUrl: "https://github.com/abcd",
+      portfolioUrl: "https://abcd.github.io/Portfolio",
+      websiteUrl: "https://abcd.github.io/Portfolio",
+
       fatherFullName: "Father Full Name"
     },
 
     // Strict priority order — locks in the first valid match
-    howDidYouHearChain: ["LinkedIn", "Indeed", "Job Fest", "Job Fair", "Other", "Others"],
+    howDidYouHearChain: [
+      "LinkedIn",
+      "Indeed",
+      "Job Fest",
+      "Job Fair",
+      "Other",
+      "Others"
+    ],
 
     education: [
       {
         schoolFallbacks: [
-          "Your Exact University Name",
-          "University Short Name",
-          "Other",
-          "School Not Listed",
-          "Not Listed"
+          "College Name"
         ],
+
         degreeFallbacks: [
           "Bachelor of Technology",
           "B.Tech",
           "Bachelor of Engineering",
           "Bachelor's Degree"
         ],
+
         fieldOfStudyFallbacks: [
-          "Electronics and Communications Engineering",
-          "Electronics and Communication Engineering",
-          "Electronics and Communication",
-          "Electronics & Communication",
-          "Electronics Engineering",
-          "Electrical and Computer Engineering",
-          "Electrical Engineering",
-          "Artificial Intelligence and Machine Learning",
-          "Computer Science"
+          "Information Technology"
         ],
-        gpa: "8.0",
+
+        gpa: "8",
         fromMonth: "08",
         fromYear: "2023",
         toMonth: "06",
-        toYear: "2027"
+        toYear: "2026"
       }
     ],
 
@@ -92,7 +95,7 @@ export const DEFAULT_DATA = {
       {
         language: "German",
         fluent: false,
-        proficiencyLevel: "intermediate", // auto-picks 3/5 on 5-point scales & 2/3 on 3-point scales
+        proficiencyLevel: "intermediate",
         proficiencyFallbacks: [
           "3 - Intermediate",
           "2 - Intermediate",
@@ -108,13 +111,17 @@ export const DEFAULT_DATA = {
 
     compensationAndLogistics: {
       mostRecentEmployer: "Acme Technologies Pvt. Ltd.",
-      mostRecentEmployerStartDate: "07/01/2026", // MM/DD/YYYY
+      mostRecentEmployerStartDate: "07/01/2026",
       currentBaseSalary: "NA (Currently an Intern)",
       expectedAnnualSalary: "INR 10 LPA",
       additionalIncentive: "",
       noticePeriod: "Immediately Available",
       currentLocation: "Pune",
-      preferredLocations: ["Pune", "Bengaluru", "Hyderabad"]
+      preferredLocations: [
+        "Pune",
+        "Bengaluru",
+        "Hyderabad"
+      ]
     },
 
     // Default answers for standard compliance & voluntary disclosure questions
@@ -139,6 +146,7 @@ export const DEFAULT_DATA = {
       label: "Software Engineer",
       resumeKey: "resume_software_engineer",
       resumeFileName: "Resume_SWE.pdf",
+
       workExperience: [
         {
           jobTitle: "Software Engineering Intern",
@@ -155,6 +163,7 @@ export const DEFAULT_DATA = {
           ].join("\n")
         }
       ],
+
       skills: [
         "Python",
         "C++",
@@ -168,6 +177,7 @@ export const DEFAULT_DATA = {
         "Docker",
         "AWS"
       ],
+
       certifications: [
         { name: "Sample Cloud Certification" }
       ]
@@ -177,6 +187,7 @@ export const DEFAULT_DATA = {
       label: "ML / Data Analytics Engineer",
       resumeKey: "resume_ml_da_engineer",
       resumeFileName: "Resume_ML_DA.pdf",
+
       workExperience: [
         {
           jobTitle: "Data Analyst Intern",
@@ -193,6 +204,7 @@ export const DEFAULT_DATA = {
           ].join("\n")
         }
       ],
+
       skills: [
         "Python",
         "SQL",
@@ -206,6 +218,7 @@ export const DEFAULT_DATA = {
         "MongoDB",
         "Git"
       ],
+
       certifications: [
         { name: "Sample Data Analytics Certification" }
       ]
